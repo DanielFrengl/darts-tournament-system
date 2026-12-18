@@ -20,14 +20,15 @@ import {
   clampOdds,
   probabilityToOdds,
   probabilityFromOdds,
+  unitWinProbability,
 } from "@/lib/odds";
 import {
   resolveOddsConfig,
   type OddsBalanceConfig,
   type TournamentConfig,
 } from "@/lib/tournament-config";
-import { simulateTournament, type SimConfig } from "@/lib/tournament-sim";
-import { loadGroupDraw } from "@/lib/sim-draw";
+import { simulateTournament, simConfigFrom } from "@/lib/tournament-sim";
+import { loadSimFixtures } from "@/lib/sim-draw";
 import { publish } from "@/lib/event-bus";
 
 type SelectionDraft = {
@@ -83,7 +84,9 @@ export class MarketService {
     const cfg = t.configJson as TournamentConfig;
 
     const pAWinsLeg = winProbability(pA.eloRating, pB.eloRating);
-    const pAWinsMatch = matchWinProbabilityFromLegProb(pAWinsLeg, match.bestOf);
+    // In a set match the score counts sets, so price off the set probability.
+    const pAWinsUnit = unitWinProbability(pAWinsLeg, match.setLegs);
+    const pAWinsMatch = matchWinProbabilityFromLegProb(pAWinsUnit, match.bestOf);
 
     await this.insertMarket(
       {
@@ -112,7 +115,7 @@ export class MarketService {
       cfg
     );
 
-    const dist = correctScoreDistribution(pAWinsLeg, match.bestOf);
+    const dist = correctScoreDistribution(pAWinsUnit, match.bestOf);
     const selections: SelectionDraft[] = [];
     for (const [score, prob] of dist) {
       const [sa, sb] = score.split(":").map((n) => Number(n)) as [number, number];
@@ -228,11 +231,11 @@ export class MarketService {
 
     // Futures open once the groups are drawn, so price the draw that
     // happened rather than an average over draws that did not.
-    const draw = await loadGroupDraw(this.db, tournamentId);
+    const fixtures = await loadSimFixtures(this.db, tournamentId, cfg);
     const sim = simulateTournament(
       tPlayers.map((p) => ({ id: p.id, name: p.name, eloRating: p.eloRating })),
-      toSimConfig(cfg),
-      { runs: 10000, draw }
+      simConfigFrom(cfg),
+      { runs: 10000, ...fixtures }
     );
 
     await this.insertMarket(
@@ -285,11 +288,11 @@ export class MarketService {
 
     // Futures open once the groups are drawn, so price the draw that
     // happened rather than an average over draws that did not.
-    const draw = await loadGroupDraw(this.db, tournamentId);
+    const fixtures = await loadSimFixtures(this.db, tournamentId, cfg);
     const sim = simulateTournament(
       tPlayers.map((p) => ({ id: p.id, name: p.name, eloRating: p.eloRating })),
-      toSimConfig(cfg),
-      { runs: 10000, draw }
+      simConfigFrom(cfg),
+      { runs: 10000, ...fixtures }
     );
 
     for (const { type } of placeMarkets) {
@@ -702,6 +705,7 @@ export class MarketService {
         m.type,
         winProbability(pA.eloRating, pB.eloRating),
         match.bestOf,
+        match.setLegs,
         pA.id,
         pB.id
       );
@@ -774,12 +778,14 @@ function selectionProbabilities(
   marketType: Market["type"],
   pAWinsLeg: number,
   bestOf: number,
+  setLegs: number | null,
   playerAId: string,
   playerBId: string
 ): ((sel: MarketSelection) => number | null) | null {
+  const pAWinsUnit = unitWinProbability(pAWinsLeg, setLegs);
   switch (marketType) {
     case "match_winner": {
-      const pA = matchWinProbabilityFromLegProb(pAWinsLeg, bestOf);
+      const pA = matchWinProbabilityFromLegProb(pAWinsUnit, bestOf);
       return (sel) =>
         sel.playerId === playerAId
           ? pA
@@ -795,7 +801,7 @@ function selectionProbabilities(
             ? 1 - pAWinsLeg
             : null;
     case "correct_score": {
-      const dist = correctScoreDistribution(pAWinsLeg, bestOf);
+      const dist = correctScoreDistribution(pAWinsUnit, bestOf);
       return (sel) => dist.get(`${sel.scoreA}:${sel.scoreB}`) ?? null;
     }
     default:
@@ -825,19 +831,6 @@ function binom(n: number, k: number): number {
   let acc = 1;
   for (let i = 1; i <= k; i++) acc = (acc * (n - k + i)) / i;
   return acc;
-}
-
-function toSimConfig(cfg: TournamentConfig): SimConfig {
-  return {
-    groupCount: cfg.groupCount,
-    groupSize: cfg.groupSize,
-    advancePerGroup: cfg.advancePerGroup,
-    bestOfGroup: cfg.bestOfGroup,
-    bestOfQuarter: cfg.bestOfQuarter,
-    bestOfSemi: cfg.bestOfSemi,
-    bestOfFinal: cfg.bestOfFinal,
-    thirdPlaceMatch: cfg.thirdPlaceMatch,
-  };
 }
 
 // never feed 0 to probabilityToOdds; floor at a small epsilon relative to field size

@@ -125,3 +125,19 @@ export async function autoAssignPlayers(tournamentId: string): Promise<Result> {
     return { ok: false, error: err instanceof Error ? err.message : "Failed" };
   }
 }
+
+export async function assignBracketSlot(
+  tournamentId: string,
+  playerId: string,
+  slot: number | null
+): Promise<Result> {
+  if (!(await requireAdmin())) return { ok: false, error: "Forbidden" };
+  try {
+    await playerService.assignBracketSlot(playerId, slot);
+    revalidatePath(`/admin/tournaments/${tournamentId}/players`);
+    revalidatePath(`/admin/tournaments/${tournamentId}`);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Failed" };
+  }
+}

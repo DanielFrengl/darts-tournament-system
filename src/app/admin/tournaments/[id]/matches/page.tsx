@@ -11,6 +11,7 @@ import { LiveDot } from "@/components/ui/live-dot";
 
 const PHASE_ORDER: Record<string, number> = {
   group: 0,
+  round_of_16: 0.5,
   quarter: 1,
   semi: 2,
   third_place: 3,
@@ -98,9 +99,12 @@ export default async function MatchesPage({
     id: m.id,
     phase: m.phase,
     bestOf: m.bestOf,
+    setLegs: m.setLegs,
     status: m.status,
     scoreA: m.scoreA,
     scoreB: m.scoreB,
+    legsA: m.legsA,
+    legsB: m.legsB,
     playerA: m.playerAId
       ? { id: m.playerAId, name: playerMap.get(m.playerAId)!.name }
       : null,
@@ -111,6 +115,7 @@ export default async function MatchesPage({
     legs: (legsByMatch.get(m.id) ?? []).map((l) => ({
       id: l.id,
       legNumber: l.legNumber,
+      setNumber: l.setNumber,
       status: l.status,
       winnerId: l.winnerId,
       bettingClosed: l.status === "live" ? legBettingClosed.get(l.id) ?? false : undefined,
@@ -146,7 +151,7 @@ export default async function MatchesPage({
     groupedByGroup.set(key, arr);
   }
 
-  const playoffPhases = ["quarter", "semi", "third_place", "final"] as const;
+  const playoffPhases = ["round_of_16", "quarter", "semi", "third_place", "final"] as const;
   const playoffByPhase = new Map<string, typeof active>();
   for (const phase of playoffPhases) {
     const arr = active.filter((m) => m.phase === phase);
@@ -210,6 +215,8 @@ function labelPhase(phase: string): string {
   switch (phase) {
     case "group":
       return "Skupina";
+    case "round_of_16":
+      return "Osmifinále";
     case "quarter":
       return "Čtvrtfinále";
     case "semi":

@@ -19,8 +19,9 @@ import { matchService } from "@/lib/match";
 import { tournamentService } from "@/lib/tournament";
 import { publish } from "@/lib/event-bus";
 import { updateRatings } from "@/lib/elo";
-import type { TournamentConfig } from "@/lib/tournament-config";
+import { tournamentFormat, type TournamentConfig } from "@/lib/tournament-config";
 import type { Match } from "@/db/schema";
+import { computeMatchScore } from "@/lib/match-score";
 
 /**
  * Match/leg → market orchestration. Pure side-effect choreography:
@@ -51,6 +52,7 @@ export async function onMatchesCreated(matchIds: string[]): Promise<void> {
 export async function onLegStarted(legId: string, matchId: string, legNumber: number): Promise<void> {
   if (legNumber === 1) {
     await marketService.closeMatchMarkets(matchId);
+    await maybeCloseKnockoutFutures(matchId);
     // The match is now live — it's no longer "upcoming", so drop the pin.
     await db
       .update(matches)
@@ -348,13 +350,17 @@ export async function restoreMatch(
   const interrupted = legRows.filter((l) => !l.winnerId);
   const started = legRows.length > 0;
 
-  const scoreA = played.filter((l) => l.winnerId === m.playerAId).length;
-  const scoreB = played.filter((l) => l.winnerId === m.playerBId).length;
-  const target = Math.ceil(m.bestOf / 2);
-  const decided = scoreA >= target || scoreB >= target;
+  const score = computeMatchScore(
+    [...played]
+      .sort((x, y) => x.legNumber - y.legNumber)
+      .map((l) => (l.winnerId === m.playerAId ? "A" : "B")),
+    m
+  );
+  const { scoreA, scoreB } = score;
+  const decided = score.finished;
   const winnerId = !decided
     ? null
-    : scoreA >= target
+    : score.winner === "A"
       ? m.playerAId
       : m.playerBId;
 
@@ -364,6 +370,8 @@ export async function restoreMatch(
       status: decided ? "finished" : started ? "live" : "scheduled",
       scoreA,
       scoreB,
+      legsA: score.legsA,
+      legsB: score.legsB,
       winnerId,
       finishedAt: decided ? (m.finishedAt ?? new Date()) : null,
     })
@@ -397,6 +405,8 @@ export async function restoreMatch(
 
 /** Longest match the config schema allows; keep the two in step. */
 const MAX_BEST_OF = 15;
+/** Most legs per set the config schema allows. */
+const MAX_SET_LEGS = 9;
 
 /**
  * Change how many legs a not-yet-started match is played to.
@@ -412,12 +422,21 @@ const MAX_BEST_OF = 15;
  */
 export async function setMatchBestOf(
   matchId: string,
-  bestOf: number
+  bestOf: number,
+  /**
+   * Legs per set; null switches the match to plain legs. Omitted keeps
+   * whatever the match already has.
+   */
+  setLegs?: number | null
 ): Promise<{ changed: boolean; refunded: number }> {
   if (!Number.isInteger(bestOf) || bestOf < 1 || bestOf > MAX_BEST_OF) {
     throw new Error(`Počet legů musí být 1–${MAX_BEST_OF}`);
   }
   if (bestOf % 2 === 0) throw new Error("Počet legů musí být lichý");
+  if (setLegs != null && (!Number.isInteger(setLegs) || setLegs < 0 || setLegs > MAX_SET_LEGS)) {
+    throw new Error(`Legů na set musí být 0–${MAX_SET_LEGS}`);
+  }
+  const nextSetLegs = setLegs === undefined ? undefined : setLegs && setLegs > 0 ? setLegs : null;
 
   const [m] = await db.select().from(matches).where(eq(matches.id, matchId));
   if (!m) throw new Error("Zápas nenalezen");
@@ -428,9 +447,15 @@ export async function setMatchBestOf(
   if (legRows.length > 0) {
     throw new Error("Zápas už má rozehrané legy");
   }
-  if (m.bestOf === bestOf) return { changed: false, refunded: 0 };
+  const targetSetLegs = nextSetLegs === undefined ? m.setLegs : nextSetLegs;
+  if (m.bestOf === bestOf && (m.setLegs ?? null) === (targetSetLegs ?? null)) {
+    return { changed: false, refunded: 0 };
+  }
 
-  await db.update(matches).set({ bestOf }).where(eq(matches.id, matchId));
+  await db
+    .update(matches)
+    .set({ bestOf, setLegs: targetSetLegs ?? null })
+    .where(eq(matches.id, matchId));
 
   // Void the stale book: refund what's on it, mark it cancelled, reseed.
   const stale = await marketService.cancelMatchMarkets(matchId);
@@ -445,7 +470,7 @@ export async function setMatchBestOf(
   }
   await marketService.createForMatch(matchId);
 
-  publish(`match:${matchId}`, "best_of_changed", { bestOf });
+  publish(`match:${matchId}`, "best_of_changed", { bestOf, setLegs: targetSetLegs });
   publish(`tournament:${m.tournamentId}`, "match_updated", { matchId, bestOf });
   return { changed: true, refunded };
 }
@@ -453,6 +478,7 @@ export async function setMatchBestOf(
 /** Config key holding each phase's match length, and the phases it governs. */
 const PHASE_BEST_OF = {
   group: { key: "bestOfGroup", phases: ["group"] },
+  round_of_16: { key: "bestOfRoundOf16", phases: ["round_of_16"] },
   quarter: { key: "bestOfQuarter", phases: ["quarter"] },
   // The bracket seeds the third-place play-off at semi length too.
   semi: { key: "bestOfSemi", phases: ["semi", "third_place"] },
@@ -478,22 +504,33 @@ export type BestOfPhase = keyof typeof PHASE_BEST_OF;
 export async function setPhaseBestOf(
   tournamentId: string,
   phase: BestOfPhase,
-  bestOf: number
+  bestOf: number,
+  /** Legs per set (0/null = no sets). Omitted keeps the round's current setting. */
+  setLegs?: number | null
 ): Promise<{ updated: number; refunded: number; skipped: number }> {
   if (!Number.isInteger(bestOf) || bestOf < 1 || bestOf > MAX_BEST_OF) {
     throw new Error(`Počet legů musí být 1–${MAX_BEST_OF}`);
   }
   if (bestOf % 2 === 0) throw new Error("Počet legů musí být lichý");
+  if (setLegs != null && (!Number.isInteger(setLegs) || setLegs < 0 || setLegs > MAX_SET_LEGS)) {
+    throw new Error(`Legů na set musí být 0–${MAX_SET_LEGS}`);
+  }
+  if (phase === "group" && setLegs) {
+    throw new Error("Skupiny se hrají na legy, ne na sety");
+  }
 
   const t = await tournamentService.get(tournamentId);
   if (!t) throw new Error("Turnaj nenalezen");
   if (t.status === "finished") throw new Error("Turnaj je už dohraný");
 
   const { key, phases } = PHASE_BEST_OF[phase];
-  await tournamentService.updateLiveConfig(tournamentId, {
-    ...t.configJson,
-    [key]: bestOf,
-  });
+  const nextCfg: TournamentConfig = { ...t.configJson, [key]: bestOf };
+  if (setLegs !== undefined && phase !== "group") {
+    nextCfg.setLegs = { ...(t.configJson.setLegs ?? {}), [phase]: setLegs ?? 0 };
+  }
+  await tournamentService.updateLiveConfig(tournamentId, nextCfg);
+  const roundSetLegs =
+    phase === "group" ? null : (nextCfg.setLegs?.[phase] ?? 0) > 0 ? nextCfg.setLegs![phase]! : null;
 
   const affected = await db
     .select()
@@ -509,13 +546,13 @@ export async function setPhaseBestOf(
   let refunded = 0;
   let skipped = 0;
   for (const m of affected) {
-    if (m.bestOf === bestOf) continue;
+    if (m.bestOf === bestOf && (m.setLegs ?? null) === roundSetLegs) continue;
     if (m.status !== "scheduled") {
       // Live or already played — its length is settled.
       skipped++;
       continue;
     }
-    const r = await setMatchBestOf(m.id, bestOf);
+    const r = await setMatchBestOf(m.id, bestOf, roundSetLegs);
     if (r.changed) updated++;
     refunded += r.refunded;
   }
@@ -661,6 +698,19 @@ async function updateMatchElo(matchId: string, winnerId: string): Promise<void> 
 }
 
 /**
+ * Bracket format: the tournament futures (winner, 2nd, 3rd) stay open from
+ * the start until the first dart of the first match — the group format's
+ * equivalent is closing them when the playoff starts. Idempotent.
+ */
+async function maybeCloseKnockoutFutures(matchId: string): Promise<void> {
+  const [m] = await db.select().from(matches).where(eq(matches.id, matchId));
+  if (!m) return;
+  const [t] = await db.select().from(tournaments).where(eq(tournaments.id, m.tournamentId));
+  if (!t || tournamentFormat(t.configJson as TournamentConfig) !== "bracket") return;
+  await marketService.closeTournamentMarkets(t.id);
+}
+
+/**
  * If the just-finished match was the last unfinished group match and the
  * tournament is in 'groups' status, automatically generate the playoff
  * bracket and transition. Eliminates the manual "Vytvořit pavouka" step.
@@ -692,11 +742,24 @@ async function maybeAutoStartPlayoff(matchId: string): Promise<void> {
  * tournament-level markets (winner, 2nd, 3rd place).
  */
 async function maybeAutoFinishTournament(matchId: string): Promise<void> {
-  const [m] = await db.select().from(matches).where(eq(matches.id, matchId));
-  if (!m || m.phase !== "final") return;
-  if (!m.winnerId) return;
-  const [t] = await db.select().from(tournaments).where(eq(tournaments.id, m.tournamentId));
+  const [just] = await db.select().from(matches).where(eq(matches.id, matchId));
+  if (!just || (just.phase !== "final" && just.phase !== "third_place")) return;
+  const [t] = await db.select().from(tournaments).where(eq(tournaments.id, just.tournamentId));
   if (!t || t.status !== "playoff") return;
+
+  // The final and the third-place match are played in whatever order time
+  // allows. The tournament is over only once both are; finishing on the
+  // final alone would strand a third-place match that's still to come.
+  const all = await db.select().from(matches).where(eq(matches.tournamentId, t.id));
+  const m = all.find((mm) => mm.phase === "final" && mm.status === "finished");
+  if (!m || !m.winnerId) return;
+  const pendingThird = all.some(
+    (mm) =>
+      mm.phase === "third_place" &&
+      mm.status !== "finished" &&
+      mm.status !== "cancelled"
+  );
+  if (pendingThird) return;
 
   await tournamentService.transition(t.id, "finished");
 
@@ -716,11 +779,6 @@ async function maybeAutoFinishTournament(matchId: string): Promise<void> {
     : [];
 
   // Third place: winner of the third_place match, if it exists & finished.
-  const [thirdMatch] = await db
-    .select()
-    .from(matches)
-    .where(eq(matches.tournamentId, t.id));
-  const all = await db.select().from(matches).where(eq(matches.tournamentId, t.id));
   const thirdPlaceMatch = all.find((mm) => mm.phase === "third_place" && mm.status === "finished");
   const winningThird = thirdPlaceMatch?.winnerId
     ? await marketService.settleTournamentPlace(
@@ -729,7 +787,6 @@ async function maybeAutoFinishTournament(matchId: string): Promise<void> {
         thirdPlaceMatch.winnerId
       )
     : [];
-  void thirdMatch;
 
   const winning = [...winningWin, ...winningRu, ...winningThird];
   const allTourSelections = await tournamentScopedSelectionIds(t.id);

@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { formatLabel } from "@/lib/match-score";
 import { asc, eq, inArray, and, sum } from "drizzle-orm";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -101,7 +102,9 @@ export default async function MatchDetailPage({
         m.type === "match_winner"
           ? "Vítěz zápasu"
           : m.type === "correct_score"
-            ? "Přesný výsledek"
+            ? (match.setLegs ?? 0) > 0
+              ? "Přesný výsledek (v setech)"
+              : "Přesný výsledek"
             : m.legId
               ? `Leg ${legNumber || "?"} — vítěz`
               : "Leg";
@@ -139,11 +142,18 @@ export default async function MatchDetailPage({
         <div className="flex items-center gap-2">
           <Badge variant="outline">{phaseLabel}</Badge>
           <StatusBadge kind="match" status={match.status} />
-          <span className="text-sm text-muted-foreground">{formatLegs(match.bestOf)}</span>
+          <span className="text-sm text-muted-foreground">
+            {(match.setLegs ?? 0) > 0 ? formatLabel(match) : formatLegs(match.bestOf)}
+          </span>
         </div>
         <h1 className="text-2xl font-semibold">
           {nameA} <span className="font-mono">{match.scoreA} : {match.scoreB}</span> {nameB}
         </h1>
+        {(match.setLegs ?? 0) > 0 && match.status === "live" && (
+          <p className="font-mono text-sm text-muted-foreground">
+            sety {match.scoreA}:{match.scoreB} · legy v setu {match.legsA}:{match.legsB}
+          </p>
+        )}
       </div>
 
       {vms.length === 0 ? (
@@ -270,6 +280,8 @@ function labelPhase(phase: string): string {
   switch (phase) {
     case "group":
       return "Skupina";
+    case "round_of_16":
+      return "Osmifinále";
     case "quarter":
       return "Čtvrtfinále";
     case "semi":

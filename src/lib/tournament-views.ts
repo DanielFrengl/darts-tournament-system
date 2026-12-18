@@ -15,9 +15,11 @@ import type { GroupTableRow } from "@/components/tournament/GroupTable";
 import type { BracketMatchVM } from "@/components/tournament/BracketView";
 import type { MatchListItem } from "@/components/tournament/MatchListCard";
 import type { TournamentConfig } from "@/lib/tournament-config";
+import { bracketService } from "@/lib/bracket";
 
 const PHASE_LABEL: Record<string, string> = {
   group: "Skupina",
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   third_place: "O 3. místo",
@@ -26,6 +28,7 @@ const PHASE_LABEL: Record<string, string> = {
 
 const PHASE_ORDER: Record<string, number> = {
   group: 0,
+  round_of_16: 0.5,
   quarter: 1,
   semi: 2,
   third_place: 3,
@@ -239,6 +242,9 @@ export async function buildMatchList(tournamentId: string): Promise<MatchListIte
       status: m.status,
       isUpcoming: m.markedUpcomingAt != null,
       bestOf: m.bestOf,
+      setLegs: m.setLegs,
+      legsA: m.legsA,
+      legsB: m.legsB,
       playerA: m.playerAId ? nameById.get(m.playerAId) ?? "?" : "?",
       playerB: m.playerBId ? nameById.get(m.playerBId) ?? "?" : "?",
       scoreA: m.scoreA,
@@ -268,12 +274,20 @@ export async function buildBracketMatches(tournamentId: string): Promise<Bracket
     .where(eq(matches.tournamentId, tournamentId))
     .orderBy(asc(matches.bracketPosition));
   const relevant = playoffMatches.filter((m) => m.phase !== "group");
-  if (relevant.length === 0) return [];
+  // Bracket format: byes never become match rows, and before the start no
+  // match exists at all — fill both in from the slot layout so the bracket
+  // shows its real shape (who walks through, who meets whom).
+  const plan = await bracketService.knockoutPlan(tournamentId);
+  if (relevant.length === 0 && (!plan || plan.toCreate.length + plan.byes.length === 0)) {
+    return [];
+  }
   const playerIds = Array.from(
     new Set(
-      relevant
-        .flatMap((m) => [m.playerAId, m.playerBId])
-        .filter((x): x is string => !!x)
+      [
+        ...relevant.flatMap((m) => [m.playerAId, m.playerBId]),
+        ...(plan?.byes.map((b) => b.playerId) ?? []),
+        ...(plan?.toCreate.flatMap((c) => [c.playerAId, c.playerBId]) ?? []),
+      ].filter((x): x is string => !!x)
     )
   );
   const playerRows = playerIds.length
@@ -281,19 +295,45 @@ export async function buildBracketMatches(tournamentId: string): Promise<Bracket
     : [];
   const playerMap = new Map(playerRows.map((p) => [p.id, p]));
 
-  return relevant.map((m) => ({
+  const ref = (id: string) => ({ id, name: playerMap.get(id)?.name ?? "?" });
+  const out: BracketMatchVM[] = relevant.map((m) => ({
     id: m.id,
     phase: m.phase as BracketMatchVM["phase"],
     bracketPosition: m.bracketPosition ?? 0,
-    playerA: m.playerAId
-      ? { id: m.playerAId, name: playerMap.get(m.playerAId)?.name ?? "?" }
-      : null,
-    playerB: m.playerBId
-      ? { id: m.playerBId, name: playerMap.get(m.playerBId)?.name ?? "?" }
-      : null,
+    playerA: m.playerAId ? ref(m.playerAId) : null,
+    playerB: m.playerBId ? ref(m.playerBId) : null,
     scoreA: m.scoreA,
     scoreB: m.scoreB,
     status: m.status,
     winnerId: m.winnerId,
+    sets: (m.setLegs ?? 0) > 0,
   }));
+  for (const b of plan?.byes ?? []) {
+    out.push({
+      id: `bye-${b.phase}-${b.bracketPosition}`,
+      phase: b.phase,
+      bracketPosition: b.bracketPosition,
+      playerA: ref(b.playerId),
+      playerB: null,
+      scoreA: 0,
+      scoreB: 0,
+      status: "finished",
+      winnerId: b.playerId,
+      isBye: true,
+    });
+  }
+  for (const c of plan?.toCreate ?? []) {
+    out.push({
+      id: `plan-${c.phase}-${c.bracketPosition}`,
+      phase: c.phase,
+      bracketPosition: c.bracketPosition,
+      playerA: ref(c.playerAId),
+      playerB: ref(c.playerBId),
+      scoreA: 0,
+      scoreB: 0,
+      status: "scheduled",
+      winnerId: null,
+    });
+  }
+  return out;
 }

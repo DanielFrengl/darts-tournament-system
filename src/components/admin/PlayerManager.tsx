@@ -39,12 +39,15 @@ export function PlayerManager({
   groups,
   availableUsers,
   editable,
+  showGroups = true,
 }: {
   tournamentId: string;
   players: Player[];
   groups: Group[];
   availableUsers: AvailableUser[];
   editable: boolean;
+  /** False for the bracket format, whose players are placed in the bracket instead. */
+  showGroups?: boolean;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("account");
@@ -190,7 +193,7 @@ export function PlayerManager({
               </Button>
             </form>
           </div>
-          {players.length > 0 && (
+          {showGroups && players.length > 0 && (
             <Button variant="outline" disabled={pending} onClick={onAuto}>
               Náhodně rozdělit do skupin
             </Button>
@@ -218,7 +221,7 @@ export function PlayerManager({
                 )}
               </p>
             </div>
-            {editable ? (
+            {!showGroups ? null : editable ? (
               <select
                 value={p.groupId ?? ""}
                 onChange={(e) => onAssign(p.id, e.target.value || null)}

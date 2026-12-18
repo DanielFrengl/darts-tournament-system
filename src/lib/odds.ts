@@ -38,6 +38,29 @@ export function correctScoreDistribution(
   return out;
 }
 
+/**
+ * Probability that A wins the unit a match is scored in: a leg, or — when
+ * the match is played in sets — a set, which is first to `setLegs` legs.
+ * Feeding this into `correctScoreDistribution` / a best-of-N sum prices a
+ * set match exactly like a leg match, one level up.
+ */
+export function unitWinProbability(
+  pLeg: number,
+  setLegs: number | null | undefined
+): number {
+  if (!setLegs || setLegs <= 0) return pLeg;
+  return firstToProbability(pLeg, setLegs);
+}
+
+/** P(A reaches `target` wins before B does), each trial won with p. */
+export function firstToProbability(p: number, target: number): number {
+  let total = 0;
+  for (let losses = 0; losses < target; losses++) {
+    total += binom(target + losses - 1, losses) * Math.pow(p, target) * Math.pow(1 - p, losses);
+  }
+  return total;
+}
+
 function binom(n: number, k: number): number {
   if (k < 0 || k > n) return 0;
   if (k === 0 || k === n) return 1;
