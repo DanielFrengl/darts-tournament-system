@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -289,6 +290,16 @@ export function MatchRow({
           )}
         </div>
         <div className="flex items-center gap-2">
+          {!isFinished && match.playerA && match.playerB && (
+            <Button
+              size="sm"
+              render={
+                <Link href={`/admin/tournaments/${tournamentId}/counter?m=${match.id}`}>
+                  Počítadlo
+                </Link>
+              }
+            />
+          )}
           {match.status === "scheduled" && (
             <Button
               size="sm"
