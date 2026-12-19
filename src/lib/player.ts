@@ -111,6 +111,41 @@ export class PlayerService {
     await this.db.update(players).set({ groupId }).where(eq(players.id, playerId));
   }
 
+  /**
+   * Bracket format: put a player into first-round slot `slot` (null takes
+   * them out of the bracket). A player already sitting in that slot swaps
+   * into the mover's old slot, so dragging people around never loses anyone.
+   */
+  async assignBracketSlot(playerId: string, slot: number | null): Promise<void> {
+    const [p] = await this.db.select().from(players).where(eq(players.id, playerId));
+    if (!p) throw new Error("player not found");
+    await this.requireDraft(p.tournamentId);
+    const [t] = await this.db
+      .select()
+      .from(tournaments)
+      .where(eq(tournaments.id, p.tournamentId));
+    const size = (t?.configJson as { bracketSize?: number } | undefined)?.bracketSize;
+    if (slot !== null) {
+      if (!Number.isInteger(slot) || !size || slot < 0 || slot >= size) {
+        throw new Error("Neplatná pozice v pavouku");
+      }
+    }
+    await this.db.transaction(async (tx) => {
+      if (slot !== null) {
+        await tx
+          .update(players)
+          .set({ seed: p.seed })
+          .where(
+            and(
+              eq(players.tournamentId, p.tournamentId),
+              eq(players.seed, slot)
+            )
+          );
+      }
+      await tx.update(players).set({ seed: slot }).where(eq(players.id, playerId));
+    });
+  }
+
   async ensureGroups(tournamentId: string, groupCount: number): Promise<Group[]> {
     const existing = await this.db
       .select()

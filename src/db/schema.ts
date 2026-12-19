@@ -33,6 +33,7 @@ export const tournamentStatusEnum = pgEnum("tournament_status", [
 
 export const matchPhaseEnum = pgEnum("match_phase", [
   "group",
+  "round_of_16",
   "quarter",
   "semi",
   "final",
@@ -145,6 +146,8 @@ export const players = pgTable(
     name: varchar("name", { length: 80 }).notNull(),
     avatarUrl: text("avatar_url"),
     groupId: uuid("group_id").references(() => groups.id, { onDelete: "set null" }),
+    // Bracket-format tournaments: the first-round slot (0-based) the admin
+    // put this player in. Unused by the group format.
     seed: integer("seed"),
     eloRating: integer("elo_rating").notNull().default(1500),
     competitorId: uuid("competitor_id").references(() => competitors.id, {
@@ -186,9 +189,15 @@ export const matches = pgTable(
     playerAId: uuid("player_a_id").references(() => players.id, { onDelete: "set null" }),
     playerBId: uuid("player_b_id").references(() => players.id, { onDelete: "set null" }),
     bestOf: integer("best_of").notNull(),
+    // Legs needed to take a set. NULL = the match is played straight to
+    // legs. With sets, bestOf counts sets, scoreA/scoreB are sets won and
+    // legsA/legsB are the legs of the set in progress (reset every set).
+    setLegs: integer("set_legs"),
     status: matchStatusEnum("status").notNull().default("scheduled"),
     scoreA: integer("score_a").notNull().default(0),
     scoreB: integer("score_b").notNull().default(0),
+    legsA: integer("legs_a").notNull().default(0),
+    legsB: integer("legs_b").notNull().default(0),
     winnerId: uuid("winner_id").references(() => players.id, { onDelete: "set null" }),
     avgA: numeric("avg_a", { precision: 6, scale: 2 }),
     avgB: numeric("avg_b", { precision: 6, scale: 2 }),
@@ -216,6 +225,8 @@ export const legs = pgTable(
       .notNull()
       .references(() => matches.id, { onDelete: "cascade" }),
     legNumber: integer("leg_number").notNull(),
+    // Set this leg belongs to (1-based); NULL when the match has no sets.
+    setNumber: integer("set_number"),
     winnerId: uuid("winner_id").references(() => players.id, { onDelete: "set null" }),
     status: legStatusEnum("status").notNull().default("pending"),
     startedAt: timestamp("started_at", { withTimezone: true }),

@@ -14,6 +14,7 @@ import { LiveDot } from "@/components/ui/live-dot";
 
 const PHASE_ORDER: Record<string, number> = {
   group: 0,
+  round_of_16: 0.5,
   quarter: 1,
   semi: 2,
   third_place: 3,
@@ -22,6 +23,7 @@ const PHASE_ORDER: Record<string, number> = {
 
 const PHASE_LABEL: Record<string, string> = {
   group: "Skupina",
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   third_place: "O 3. místo",
@@ -140,9 +142,12 @@ export default async function PlayPage({
     id: focused.id,
     phase: focused.phase,
     bestOf: focused.bestOf,
+    setLegs: focused.setLegs,
     status: focused.status,
     scoreA: focused.scoreA,
     scoreB: focused.scoreB,
+    legsA: focused.legsA,
+    legsB: focused.legsB,
     playerA: focused.playerAId
       ? { id: focused.playerAId, name: playerMap.get(focused.playerAId)!.name }
       : null,
@@ -153,6 +158,7 @@ export default async function PlayPage({
     legs: (legsByMatch.get(focused.id) ?? []).map((l) => ({
       id: l.id,
       legNumber: l.legNumber,
+      setNumber: l.setNumber,
       status: l.status,
       winnerId: l.winnerId,
       bettingClosed: l.status === "live" ? legBettingClosed.get(l.id) ?? false : undefined,

@@ -15,6 +15,18 @@ import { RatingResyncCard } from "@/components/admin/RatingResyncCard";
 import { WizardNav } from "@/components/admin/WizardNav";
 import { auth } from "@/lib/auth";
 import { isDebug } from "@/lib/roles";
+import {
+  matchFormatFor,
+  tournamentFormat,
+  type FormatPhase,
+} from "@/lib/tournament-config";
+import {
+  KNOCKOUT_PHASE_LABEL,
+  isBracketSize,
+  knockoutPhases,
+} from "@/lib/knockout";
+import { formatLabel } from "@/lib/match-score";
+import type { BestOfPhase } from "@/lib/match-lifecycle";
 
 export default async function AdminTournamentDetail({
   params,
@@ -45,6 +57,21 @@ export default async function AdminTournamentDetail({
     players.length > 1 &&
     players.every((p) => p.eloRating === players[0]!.eloRating);
 
+  const cfg = t.configJson;
+  const isBracket = tournamentFormat(cfg) === "bracket";
+  const bracketSize = isBracketSize(cfg.bracketSize) ? cfg.bracketSize : 8;
+  const placed = players.filter(
+    (p) => p.seed != null && p.seed >= 0 && p.seed < bracketSize
+  ).length;
+  const roundPhases: BestOfPhase[] = isBracket
+    ? knockoutPhases(bracketSize)
+    : ["group", "quarter", "semi", "final"];
+  const ROUND_LABEL: Record<BestOfPhase, string> = {
+    group: "Skupina",
+    ...KNOCKOUT_PHASE_LABEL,
+  };
+  const fmt = (phase: FormatPhase) => matchFormatFor(cfg, phase);
+
   return (
     <div className="space-y-4">
       <WizardNav
@@ -71,7 +98,7 @@ export default async function AdminTournamentDetail({
         canDebug={canDebug}
       />
 
-      {(t.status === "draft" || t.status === "groups") && (
+      {!isBracket && (t.status === "draft" || t.status === "groups") && (
         <AdvancePerGroupFix
           tournamentId={id}
           groupCount={t.configJson.groupCount}
@@ -89,14 +116,31 @@ export default async function AdminTournamentDetail({
           <CardTitle>Stav</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
-          <div>Skupiny: {groups.length} (kapacita {t.configJson.groupSize} hráčů)</div>
-          <div>Hráči: {players.length} / {t.configJson.groupCount * t.configJson.groupSize}</div>
-          <div>Skupinové zápasy: {finishedGroup} / {groupMatches.length} dokončeno</div>
-          <div>Playoff zápasy: {playoffMatches.length}</div>
+          {isBracket ? (
+            <>
+              <div>
+                Formát: rovnou pavouk ({KNOCKOUT_PHASE_LABEL[knockoutPhases(bracketSize)[0]!]},{" "}
+                {bracketSize} míst)
+              </div>
+              <div>
+                Hráči v pavouku: {placed} / {players.length}
+                {bracketSize > placed && ` · volných losů: ${bracketSize - placed}`}
+              </div>
+              <div>Zápasy pavouka: {playoffMatches.length}</div>
+            </>
+          ) : (
+            <>
+              <div>Skupiny: {groups.length} (kapacita {t.configJson.groupSize} hráčů)</div>
+              <div>Hráči: {players.length} / {t.configJson.groupCount * t.configJson.groupSize}</div>
+              <div>Skupinové zápasy: {finishedGroup} / {groupMatches.length} dokončeno</div>
+              <div>Playoff zápasy: {playoffMatches.length}</div>
+            </>
+          )}
           <TournamentControls
             tournamentId={id}
             status={t.status}
             needsBracketFallback={needsBracketFallback}
+            format={isBracket ? "bracket" : "groups"}
           />
         </CardContent>
       </Card>
@@ -107,10 +151,14 @@ export default async function AdminTournamentDetail({
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">Skupin</dt>
-            <dd>{t.configJson.groupCount}</dd>
-            <dt className="text-muted-foreground">Postupuje ze skupiny</dt>
-            <dd>{t.configJson.advancePerGroup}</dd>
+            {!isBracket && (
+              <>
+                <dt className="text-muted-foreground">Skupin</dt>
+                <dd>{t.configJson.groupCount}</dd>
+                <dt className="text-muted-foreground">Postupuje ze skupiny</dt>
+                <dd>{t.configJson.advancePerGroup}</dd>
+              </>
+            )}
             <dt className="text-muted-foreground">3. místo</dt>
             <dd>{t.configJson.thirdPlaceMatch ? "ano" : "ne"}</dd>
             <dt className="text-muted-foreground">Startovní kapitál</dt>
@@ -122,28 +170,34 @@ export default async function AdminTournamentDetail({
       {t.status !== "finished" ? (
         <RoundLengthCard
           tournamentId={id}
+          phases={roundPhases}
           bestOf={{
-            group: t.configJson.bestOfGroup,
-            quarter: t.configJson.bestOfQuarter,
-            semi: t.configJson.bestOfSemi,
-            final: t.configJson.bestOfFinal,
+            group: fmt("group").bestOf,
+            round_of_16: fmt("round_of_16").bestOf,
+            quarter: fmt("quarter").bestOf,
+            semi: fmt("semi").bestOf,
+            final: fmt("final").bestOf,
+          }}
+          setLegs={{
+            round_of_16: fmt("round_of_16").setLegs ?? 0,
+            quarter: fmt("quarter").setLegs ?? 0,
+            semi: fmt("semi").setLegs ?? 0,
+            final: fmt("final").setLegs ?? 0,
           }}
         />
       ) : (
         <Card>
           <CardHeader>
-            <CardTitle>Počet legů</CardTitle>
+            <CardTitle>Délka zápasů</CardTitle>
           </CardHeader>
           <CardContent>
             <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
-              <dt className="text-muted-foreground">Skupina</dt>
-              <dd>best of {t.configJson.bestOfGroup}</dd>
-              <dt className="text-muted-foreground">Čtvrtfinále</dt>
-              <dd>best of {t.configJson.bestOfQuarter}</dd>
-              <dt className="text-muted-foreground">Semifinále</dt>
-              <dd>best of {t.configJson.bestOfSemi}</dd>
-              <dt className="text-muted-foreground">Finále</dt>
-              <dd>best of {t.configJson.bestOfFinal}</dd>
+              {roundPhases.map((phase) => (
+                <div key={phase} className="contents">
+                  <dt className="text-muted-foreground">{ROUND_LABEL[phase]}</dt>
+                  <dd>{formatLabel(fmt(phase))}</dd>
+                </div>
+              ))}
             </dl>
           </CardContent>
         </Card>

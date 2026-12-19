@@ -23,6 +23,7 @@ const BEST_OF_OPTIONS = [1, 3, 5, 7, 9, 11, 13, 15];
 // else instead of leaking raw English enum values (group/scheduled/pending).
 const PHASE_LABEL: Record<string, string> = {
   group: "Skupina",
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   third_place: "O 3. místo",
@@ -40,6 +41,8 @@ type Leg = {
   legNumber: number;
   status: "pending" | "live" | "finished";
   winnerId: string | null;
+  /** Set the leg belongs to; null when the match has no sets. */
+  setNumber?: number | null;
   /** Whether the leg_winner market is still open for bets (live leg only). */
   bettingClosed?: boolean;
 };
@@ -47,9 +50,15 @@ export type Match = {
   id: string;
   phase: string;
   bestOf: number;
+  /** Legs per set; null/0 = no sets (scoreA/scoreB are legs). */
+  setLegs?: number | null;
   status: "scheduled" | "live" | "finished" | "cancelled";
+  /** Sets won in a set match, legs won otherwise. */
   scoreA: number;
   scoreB: number;
+  /** Legs of the set in progress (set matches only). */
+  legsA?: number;
+  legsB?: number;
   playerA: Player | null;
   playerB: Player | null;
   winnerId: string | null;
@@ -75,6 +84,16 @@ export function MatchRow({
   const isLive = match.status === "live";
   const isFinished = match.status === "finished" || match.status === "cancelled";
   const liveLeg = match.legs.find((l) => l.status === "live");
+  const sets = (match.setLegs ?? 0) > 0;
+  // Leg number within its set, for "Set 2 · leg 3".
+  const legInSet = (leg: Leg) =>
+    match.legs.filter(
+      (l) => l.setNumber === leg.setNumber && l.legNumber <= leg.legNumber
+    ).length;
+  const legLabel = (leg: Leg) =>
+    sets && leg.setNumber != null
+      ? `Set ${leg.setNumber} · leg ${legInSet(leg)}`
+      : `Leg ${leg.legNumber}`;
   const canUndo =
     isLive &&
     !liveLeg &&
@@ -108,7 +127,11 @@ export function MatchRow({
     start(async () => {
       const r = await startLegAction(tournamentId, match.id);
       if (r.ok) {
-        toast.success(`Leg ${match.legs.length + 1} spuštěn`);
+        toast.success(
+          sets
+            ? `Set ${match.scoreA + match.scoreB + 1} · leg ${(match.legsA ?? 0) + (match.legsB ?? 0) + 1} spuštěn`
+            : `Leg ${match.legs.length + 1} spuštěn`
+        );
         router.refresh();
       } else {
         toast.error(r.error);
@@ -256,9 +279,13 @@ export function MatchRow({
                   </option>
                 ))}
               </select>
+              {sets && <span>setů · set na {match.setLegs} legy</span>}
             </label>
           ) : (
-            <span className="text-muted-foreground">best of {match.bestOf}</span>
+            <span className="text-muted-foreground">
+              best of {match.bestOf}
+              {sets && ` setů · set na ${match.setLegs} legy`}
+            </span>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -281,11 +308,21 @@ export function MatchRow({
       </div>
       <div className="flex items-center justify-center gap-4 text-lg">
         <span className={match.winnerId === match.playerA?.id ? "font-bold" : ""}>{nameA}</span>
-        <span className="font-mono text-2xl">
+        <span className="text-center font-mono text-2xl">
+          {sets && (
+            <span className="block text-[10px] font-sans uppercase tracking-wider text-muted-foreground">
+              sety
+            </span>
+          )}
           {match.scoreA} : {match.scoreB}
         </span>
         <span className={match.winnerId === match.playerB?.id ? "font-bold" : ""}>{nameB}</span>
       </div>
+      {sets && !isFinished && (
+        <p className="text-center font-mono text-sm text-muted-foreground">
+          legy v setu {match.scoreA + match.scoreB + 1}: {match.legsA ?? 0} : {match.legsB ?? 0}
+        </p>
+      )}
       {winnerName && (
         <p className="text-center text-sm text-green-600 dark:text-green-400">
           Vítěz: {winnerName}
@@ -296,7 +333,7 @@ export function MatchRow({
           {liveLeg ? (
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm text-muted-foreground">Leg {liveLeg.legNumber} běží — kdo vyhrál?</p>
+                <p className="text-sm text-muted-foreground">{legLabel(liveLeg)} běží — kdo vyhrál?</p>
                 {liveLeg.bettingClosed ? (
                   <Badge variant="secondary">Sázky uzavřeny</Badge>
                 ) : (
@@ -327,7 +364,11 @@ export function MatchRow({
             <div className="flex flex-wrap gap-2">
               {match.playerA && match.playerB && (
                 <Button disabled={pending} onClick={startLegClick}>
-                  {match.legs.length === 0 ? "Spustit zápas (leg 1)" : `Spustit leg ${match.legs.length + 1}`}
+                  {match.legs.length === 0
+                    ? "Spustit zápas (leg 1)"
+                    : sets
+                      ? `Spustit set ${match.scoreA + match.scoreB + 1} · leg ${(match.legsA ?? 0) + (match.legsB ?? 0) + 1}`
+                      : `Spustit leg ${match.legs.length + 1}`}
                 </Button>
               )}
               {canUndo && (
@@ -357,7 +398,7 @@ export function MatchRow({
         <ol className="space-y-1 text-xs text-muted-foreground">
           {match.legs.map((l) => (
             <li key={l.id}>
-              Leg {l.legNumber}: {LEG_STATUS_LABEL[l.status] ?? l.status}
+              {legLabel(l)}: {LEG_STATUS_LABEL[l.status] ?? l.status}
               {l.winnerId && ` → ${l.winnerId === match.playerA?.id ? nameA : nameB}`}
             </li>
           ))}

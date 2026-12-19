@@ -319,7 +319,11 @@ function BigMatchCard({ match }: { match: MatchListItem }) {
         <span>
           #{match.number} · {match.phaseLabel}
         </span>
-        <span>best of {match.bestOf}</span>
+        <span>
+          {(match.setLegs ?? 0) > 0
+            ? `sety · best of ${match.bestOf} · set na ${match.setLegs}`
+            : `best of ${match.bestOf}`}
+        </span>
       </div>
       <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:mt-4 sm:gap-6">
         <p
@@ -336,6 +340,14 @@ function BigMatchCard({ match }: { match: MatchListItem }) {
           {match.playerB}
         </p>
       </div>
+      {(match.setLegs ?? 0) > 0 && match.status === "live" && (
+        <p className="mt-2 text-center font-mono text-lg tabular-nums text-white/70 sm:text-2xl">
+          <span className="mr-2 font-sans text-xs uppercase tracking-widest text-white/50">
+            legy v setu
+          </span>
+          {match.legsA ?? 0} : {match.legsB ?? 0}
+        </p>
+      )}
       {(match.oddsA != null || match.totalPool > 0) && (
         <div className="mt-4 space-y-3 border-t border-white/10 pt-3">
           <div className="flex items-center justify-between gap-6 text-sm">
@@ -482,6 +494,7 @@ function NextUpCard({ match }: { match: MatchListItem }) {
         </span>
         <span>
           {match.phaseLabel} · bo{match.bestOf}
+          {(match.setLegs ?? 0) > 0 ? " setů" : ""}
         </span>
       </div>
       <p className="mt-2 text-lg font-semibold">

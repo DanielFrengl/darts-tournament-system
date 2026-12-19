@@ -1,6 +1,34 @@
 import { asc, eq } from "drizzle-orm";
 import { groups, players } from "@/db/schema";
 import type { DB } from "@/db/client";
+import { tournamentFormat, type TournamentConfig } from "@/lib/tournament-config";
+import { isBracketSize } from "@/lib/knockout";
+
+/**
+ * What the simulation should hold fixed for this tournament: the group draw
+ * (group format) or the bracket slot layout (bracket format).
+ */
+export async function loadSimFixtures(
+  db: DB,
+  tournamentId: string,
+  cfg: TournamentConfig
+): Promise<{ draw?: string[][]; bracket?: (string | null)[] }> {
+  if (tournamentFormat(cfg) !== "bracket") {
+    return { draw: await loadGroupDraw(db, tournamentId) };
+  }
+  const size = isBracketSize(cfg.bracketSize) ? cfg.bracketSize : 8;
+  const rows = await db
+    .select({ id: players.id, seed: players.seed })
+    .from(players)
+    .where(eq(players.tournamentId, tournamentId));
+  const bracket: (string | null)[] = new Array(size).fill(null);
+  for (const r of rows) {
+    if (r.seed != null && r.seed >= 0 && r.seed < size && !bracket[r.seed]) {
+      bracket[r.seed] = r.id;
+    }
+  }
+  return { bracket };
+}
 
 /**
  * The group draw as it stands, as player ids per group in group order

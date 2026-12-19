@@ -2,7 +2,7 @@ import { LiveDot } from "@/components/ui/live-dot";
 
 export type BracketMatchVM = {
   id: string;
-  phase: "quarter" | "semi" | "final" | "third_place";
+  phase: "round_of_16" | "quarter" | "semi" | "final" | "third_place";
   bracketPosition: number;
   playerA: { id: string; name: string } | null;
   playerB: { id: string; name: string } | null;
@@ -10,16 +10,22 @@ export type BracketMatchVM = {
   scoreB: number;
   status: "scheduled" | "live" | "finished" | "cancelled";
   winnerId: string | null;
+  /** Bracket format: playerA walks through on a bye (no match is played). */
+  isBye?: boolean;
+  /** Score counts sets rather than legs. */
+  sets?: boolean;
 };
 
-const PHASE_ORDER: BracketMatchVM["phase"][] = ["quarter", "semi", "final"];
+const PHASE_ORDER: BracketMatchVM["phase"][] = ["round_of_16", "quarter", "semi", "final"];
 const PHASE_LABEL: Record<BracketMatchVM["phase"], string> = {
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   final: "Finále",
   third_place: "O 3. místo",
 };
 const PHASE_SHORT: Record<BracketMatchVM["phase"], string> = {
+  round_of_16: "R16-",
   quarter: "Q",
   semi: "SF",
   final: "F",
@@ -62,7 +68,9 @@ export function BracketView({
 
   // Determine bracket size from the first phase that has matches.
   // 4 quarters → 2 semis → 1 final; 2 semis → 1 final; just final.
-  const firstPhase: BracketMatchVM["phase"] | null = byPhase.has("quarter")
+  const firstPhase: BracketMatchVM["phase"] | null = byPhase.has("round_of_16")
+    ? "round_of_16"
+    : byPhase.has("quarter")
     ? "quarter"
     : byPhase.has("semi")
       ? "semi"
@@ -82,6 +90,7 @@ export function BracketView({
   // haven't been seeded yet.
   const phases = PHASE_ORDER.slice(PHASE_ORDER.indexOf(firstPhase));
   const sizes: Record<BracketMatchVM["phase"], number> = {
+    round_of_16: 0,
     quarter: 0,
     semi: 0,
     final: 0,
@@ -105,8 +114,17 @@ export function BracketView({
       let placeholderB: string | undefined;
       if (!m && prevPhase) {
         const short = PHASE_SHORT[prevPhase];
-        placeholderA = `Vítěz ${short}${i * 2 + 1}`;
-        placeholderB = `Vítěz ${short}${i * 2 + 2}`;
+        // A feeder that is already decided (played, or a bye) names its
+        // winner instead of the generic "Vítěz Q1".
+        const feederWinner = (pos: number) => {
+          const f = (byPhase.get(prevPhase) ?? []).find(
+            (x) => x.bracketPosition === pos
+          );
+          if (!f?.winnerId) return undefined;
+          return f.playerA?.id === f.winnerId ? f.playerA.name : f.playerB?.name;
+        };
+        placeholderA = feederWinner(i * 2) ?? `Vítěz ${short}${i * 2 + 1}`;
+        placeholderB = feederWinner(i * 2 + 1) ?? `Vítěz ${short}${i * 2 + 2}`;
       } else if (!m && phase === firstPhase) {
         placeholderA = "—";
         placeholderB = "—";
@@ -272,8 +290,9 @@ function MatchSlot({
         isLive ? "border-primary ring-1 ring-primary/30" : "border-border"
       } ${isPlaceholder ? "opacity-50" : ""}`;
 
+  const isBye = !!match?.isBye;
   const nameA = match?.playerA?.name ?? slot.placeholderA ?? "—";
-  const nameB = match?.playerB?.name ?? slot.placeholderB ?? "—";
+  const nameB = isBye ? "volný los" : (match?.playerB?.name ?? slot.placeholderB ?? "—");
   const scoreA = match?.scoreA ?? 0;
   const scoreB = match?.scoreB ?? 0;
   const winnerSide =
@@ -292,6 +311,7 @@ function MatchSlot({
           winner={winnerSide === "A"}
           isTv={isTv}
           isPlaceholder={isPlaceholder}
+          hideScore={isBye}
         />
         <div className={isTv ? "border-t border-white/10" : "border-t border-border/60"} />
         <SlotLine
@@ -299,13 +319,21 @@ function MatchSlot({
           score={scoreB}
           winner={winnerSide === "B"}
           isTv={isTv}
-          isPlaceholder={isPlaceholder}
+          isPlaceholder={isPlaceholder || isBye}
+          hideScore={isBye}
         />
       </div>
       <div
         className={`mt-1 flex items-center justify-between text-[10px] uppercase tracking-wider ${isTv ? "text-white/50" : "text-muted-foreground"}`}
       >
-        <span>{isPlaceholder ? "Čeká na postup" : statusLabel(match.status)}</span>
+        <span>
+          {isPlaceholder
+            ? "Čeká na postup"
+            : isBye
+              ? "postup bez boje"
+              : statusLabel(match.status)}
+          {match?.sets && !isBye ? " · sety" : ""}
+        </span>
         {isLive && (
           <span className="flex items-center gap-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[9px] font-bold tracking-widest text-white">
             <LiveDotInline />
@@ -323,12 +351,14 @@ function SlotLine({
   winner,
   isTv,
   isPlaceholder,
+  hideScore = false,
 }: {
   name: string;
   score: number;
   winner: boolean;
   isTv: boolean;
   isPlaceholder: boolean;
+  hideScore?: boolean;
 }) {
   return (
     <div
@@ -339,7 +369,7 @@ function SlotLine({
       }`}
     >
       <span className="truncate">{name}</span>
-      {!isPlaceholder && (
+      {!isPlaceholder && !hideScore && (
         <span className="ml-2 shrink-0 font-mono tabular-nums">{score}</span>
       )}
     </div>

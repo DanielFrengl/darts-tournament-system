@@ -10,6 +10,7 @@ import {
   type TournamentConfig,
 } from "@/lib/tournament-config";
 import { isAdmin } from "@/lib/roles";
+import type { KnockoutPhase } from "@/lib/knockout";
 
 type CreateInput = {
   name: string;
@@ -54,6 +55,19 @@ export async function createTournamentAndRedirect(formData: FormData) {
   const bestOfFinal = num("bestOfFinal") ?? config.bestOfFinal;
   const startingCapital = num("startingCapital") ?? config.startingCapital;
 
+  if (formData.get("format") === "bracket") {
+    const result = await createTournament({
+      name,
+      config: bracketConfigFromForm(formData, {
+        ...config,
+        startingCapital,
+        thirdPlaceMatch: bool("thirdPlaceMatch"),
+      }),
+    });
+    if (!result.ok) throw new Error(result.error);
+    redirect(`/admin/tournaments/${result.id}/players`);
+  }
+
   const result = await createTournament({
     name,
     config: {
@@ -73,4 +87,48 @@ export async function createTournamentAndRedirect(formData: FormData) {
     throw new Error(result.error);
   }
   redirect(`/admin/tournaments/${result.id}/players`);
+}
+
+/**
+ * Bracket format: the form asks per round "on legs or sets, to how many won,
+ * how many legs a set" — the way darts formats are spoken about. Stored as
+ * the usual odd best-of plus legs per set (0 = no sets).
+ */
+function bracketConfigFromForm(
+  formData: FormData,
+  base: TournamentConfig
+): TournamentConfig {
+  const bracketSize = Number(formData.get("bracketSize") ?? 8);
+  const round = (phase: KnockoutPhase, fallbackBestOf: number) => {
+    const firstTo = Number(formData.get(`ko_${phase}_firstTo`));
+    const sets = formData.get(`ko_${phase}_unit`) === "sets";
+    const setLegs = Number(formData.get(`ko_${phase}_setLegs`));
+    return {
+      bestOf: Number.isInteger(firstTo) && firstTo >= 1 ? firstTo * 2 - 1 : fallbackBestOf,
+      setLegs: sets && Number.isInteger(setLegs) && setLegs >= 1 ? setLegs : 0,
+    };
+  };
+  const r16 = round("round_of_16", base.bestOfQuarter);
+  const qf = round("quarter", base.bestOfQuarter);
+  const sf = round("semi", base.bestOfSemi);
+  const f = round("final", base.bestOfFinal);
+  return {
+    ...base,
+    format: "bracket",
+    bracketSize,
+    bestOfRoundOf16: r16.bestOf,
+    bestOfQuarter: qf.bestOf,
+    bestOfSemi: sf.bestOf,
+    bestOfFinal: f.bestOf,
+    setLegs: {
+      round_of_16: r16.setLegs,
+      quarter: qf.setLegs,
+      semi: sf.setLegs,
+      final: f.setLegs,
+    },
+    // Unused without groups, but the schema still wants sane values.
+    groupCount: 1,
+    groupSize: Math.max(2, bracketSize),
+    advancePerGroup: 2,
+  };
 }

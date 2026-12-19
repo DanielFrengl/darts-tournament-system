@@ -15,6 +15,7 @@ import {
 // its answer instead of a fixed five.
 const STAGE_LABEL: Record<SimStage, string> = {
   group: "Skupina",
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   final: "Finále",

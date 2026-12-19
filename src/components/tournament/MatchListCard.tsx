@@ -15,10 +15,16 @@ export type MatchListItem = {
   status: "scheduled" | "live" | "finished" | "cancelled";
   isUpcoming?: boolean;
   bestOf: number;
+  /** Legs per set; null/0 = match in legs (score = legs). */
+  setLegs?: number | null;
   playerA: string;
   playerB: string;
+  /** Sets in a set match, legs otherwise. */
   scoreA: number;
   scoreB: number;
+  /** Legs of the current set (set matches only). */
+  legsA?: number;
+  legsB?: number;
   winnerSide: "A" | "B" | null;
   oddsA: number | null;
   oddsB: number | null;
@@ -80,7 +86,10 @@ export function MatchListCard({
           </Badge>
         )}
       </div>
-      <span className="font-mono text-xs text-muted-foreground">bo{match.bestOf}</span>
+      <span className="font-mono text-xs text-muted-foreground">
+        bo{match.bestOf}
+        {(match.setLegs ?? 0) > 0 ? " setů" : ""}
+      </span>
     </div>
   );
 

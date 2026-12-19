@@ -20,6 +20,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 
 const PHASE_LABEL: Record<string, string> = {
   group: "Skupina",
+  round_of_16: "Osmifinále",
   quarter: "Čtvrtfinále",
   semi: "Semifinále",
   third_place: "O 3. místo",

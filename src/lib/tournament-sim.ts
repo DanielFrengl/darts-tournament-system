@@ -12,6 +12,11 @@ import {
   type BracketMatch,
   type GroupAdvancers,
 } from "@/lib/bracket-seed";
+import {
+  matchFormatFor,
+  tournamentFormat,
+  type TournamentConfig,
+} from "@/lib/tournament-config";
 
 export interface SimPlayer {
   id: string;
@@ -28,19 +33,51 @@ export interface SimConfig {
   bestOfSemi: number;
   bestOfFinal: number;
   thirdPlaceMatch?: boolean;
+  /** Round of 16 length; falls back to the quarterfinal's. */
+  bestOfRoundOf16?: number;
+  /** Legs per set by knockout round; absent/0 = played in legs. */
+  setLegs?: Partial<Record<"round_of_16" | "quarter" | "semi" | "final", number>>;
+}
+
+/** The simulation's view of a tournament config. */
+export function simConfigFrom(cfg: TournamentConfig): SimConfig {
+  return {
+    groupCount: cfg.groupCount,
+    groupSize: cfg.groupSize,
+    advancePerGroup: cfg.advancePerGroup,
+    bestOfGroup: cfg.bestOfGroup,
+    bestOfQuarter: cfg.bestOfQuarter,
+    bestOfSemi: cfg.bestOfSemi,
+    bestOfFinal: cfg.bestOfFinal,
+    thirdPlaceMatch: cfg.thirdPlaceMatch,
+    bestOfRoundOf16: matchFormatFor(cfg, "round_of_16").bestOf,
+    setLegs: cfg.setLegs,
+  };
+}
+
+/** Whether a config is the straight-to-bracket format (no group stage). */
+export function isBracketFormat(cfg: TournamentConfig): boolean {
+  return tournamentFormat(cfg) === "bracket";
 }
 
 /**
  * The rounds this tournament actually has, from the group stage to the
  * title. A 4-player playoff has no quarterfinal, so it never reports one.
  */
-export type SimStage = "group" | "quarter" | "semi" | "final" | "champion";
+export type SimStage =
+  | "group"
+  | "round_of_16"
+  | "quarter"
+  | "semi"
+  | "final"
+  | "champion";
 
 export interface SimResult {
   runs: number;
   /**
-   * Stages of this tournament, earliest first, always starting at "group"
-   * and ending at "champion". `reachProb` is indexed by this array;
+   * Stages of this tournament, earliest first, starting at "group" (or at
+   * the first knockout round for the bracket format) and ending at
+   * "champion". `reachProb` is indexed by this array;
    * `placeDist` by its reverse (champion first, group stage last).
    */
   stages: SimStage[];
@@ -66,6 +103,12 @@ export interface SimOptions {
    * tournament nobody is playing. Omit while the draw is still open.
    */
   draw?: string[][];
+  /**
+   * Straight-to-bracket format: the first-round slots, player id or null for
+   * a bye. When given there is no group stage — stage 0 is just "entered".
+   * Players missing from it are laid out by rating instead.
+   */
+  bracket?: (string | null)[];
 }
 
 export function simulateTournament(
@@ -75,8 +118,11 @@ export function simulateTournament(
 ): SimResult {
   const runs = Math.max(1, Math.floor(opts.runs ?? 10000));
   const rng = opts.rng ?? Math.random;
-  const draw = normalizeDraw(players, cfg, opts.draw);
-  const stages = stagesFor(bracketSizeFor(players.length, cfg, draw));
+  const bracket = opts.bracket ? normalizeBracket(players, opts.bracket) : null;
+  const draw = bracket ? null : normalizeDraw(players, cfg, opts.draw);
+  const stages = stagesFor(
+    bracket ? bracket.length : bracketSizeFor(players.length, cfg, draw)
+  );
   const stageCount = stages.length;
 
   const win: Record<string, number> = {};
@@ -97,7 +143,7 @@ export function simulateTournament(
   const sampleEvery = Math.max(1, Math.floor(runs / 120));
 
   for (let r = 0; r < runs; r++) {
-    const out = simulateOnce(players, cfg, rng, draw, stageCount);
+    const out = simulateOnce(players, cfg, rng, draw, stageCount, bracket);
     if (out.champion) win[out.champion] = (win[out.champion] ?? 0) + 1;
     if (out.runnerUp) runner[out.runnerUp] = (runner[out.runnerUp] ?? 0) + 1;
     if (out.third) third[out.third] = (third[out.third] ?? 0) + 1;
@@ -134,9 +180,16 @@ export function simulateTournament(
     return o;
   };
 
+  if (bracket) {
+    // No group stage to report: every entrant starts in the first knockout
+    // round, so drop stage 0 (and the placement bucket nobody can land in).
+    for (const k in reach) reach[k] = reach[k]!.slice(1);
+    for (const k in place) place[k] = place[k]!.slice(0, -1);
+  }
+
   return {
     runs,
-    stages,
+    stages: bracket ? stages.slice(1) : stages,
     winProb: norm(win),
     runnerUpProb: norm(runner),
     thirdProb: norm(third),
@@ -172,7 +225,8 @@ function bracketSizeFor(
 function stagesFor(bracketSize: number): SimStage[] {
   const out: SimStage[] = ["group"];
   for (let size = bracketSize; size >= 2; size /= 2) {
-    if (size >= 8) out.push("quarter");
+    if (size >= 16) out.push("round_of_16");
+    else if (size === 8) out.push("quarter");
     else if (size === 4) out.push("semi");
     else out.push("final");
   }
@@ -210,6 +264,53 @@ function normalizeDraw(
   return out;
 }
 
+/**
+ * Resolve a fixed bracket against the player list. Unknown ids become byes;
+ * players left out (slots not yet assigned) are seeded into the remaining
+ * empty slots by rating, so the simulation can run before the draw is done.
+ */
+function normalizeBracket(
+  players: SimPlayer[],
+  slots: (string | null)[]
+): (SimPlayer | null)[] {
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const placed = new Set<string>();
+  const out: (SimPlayer | null)[] = slots.map((id) => {
+    const p = id ? byId.get(id) : undefined;
+    if (!p || placed.has(p.id)) return null;
+    placed.add(p.id);
+    return p;
+  });
+  const rest = players
+    .filter((p) => !placed.has(p.id))
+    .sort((a, b) => b.eloRating - a.eloRating);
+  let size = Math.max(2, out.length);
+  while (size & (size - 1)) size++;
+  while (size < placed.size + rest.length) size *= 2;
+  while (out.length < size) out.push(null);
+  // Fill empty slots in classic seed order so the strongest unplaced players
+  // stay apart for as long as possible.
+  for (const i of seedOrder(size)) {
+    if (rest.length === 0) break;
+    if (!out[i]) out[i] = rest.shift()!;
+  }
+  return out;
+}
+
+/** Slot indices in classic seed order (1 v 16, 8 v 9, …) for a bracket. */
+function seedOrder(n: number): number[] {
+  let order = [0];
+  for (let size = 1; size < n; size *= 2) {
+    const next: number[] = [];
+    for (const s of order) {
+      next.push(s);
+      next.push(size * 2 - 1 - s);
+    }
+    order = next;
+  }
+  return order;
+}
+
 interface OnceResult {
   champion: string | null;
   runnerUp: string | null;
@@ -222,12 +323,17 @@ function simulateOnce(
   cfg: SimConfig,
   rng: () => number,
   draw: string[][] | null,
-  stageCount: number
+  stageCount: number,
+  bracket: (SimPlayer | null)[] | null = null
 ): OnceResult {
   // Stage 0 is the group stage: everyone reaches it, most stop there.
   const reached: Record<string, number> = {};
   for (const p of players) reached[p.id] = 0;
   const byId = new Map(players.map((p) => [p.id, p]));
+
+  if (bracket) {
+    return playKnockout(bracket.slice(), cfg, rng, byId, reached, stageCount);
+  }
 
   const groups = drawGroups(players, cfg, rng, draw);
 
@@ -257,7 +363,18 @@ function simulateOnce(
     });
   });
 
-  let round = openingRound(advancers, byId);
+  return playKnockout(openingRound(advancers, byId), cfg, rng, byId, reached, stageCount);
+}
+
+/** Play a bracket from its first round; `round` holds byes as null. */
+function playKnockout(
+  round: (SimPlayer | null)[],
+  cfg: SimConfig,
+  rng: () => number,
+  byId: Map<string, SimPlayer>,
+  reached: Record<string, number>,
+  stageCount: number
+): OnceResult {
   if (round.length === 0) {
     return { champion: null, runnerUp: null, third: null, reached };
   }
@@ -273,11 +390,21 @@ function simulateOnce(
   while (round.length > 1) {
     const isFinal = round.length === 2;
     const isSemi = round.length === 4;
+    const phase = isFinal
+      ? "final"
+      : isSemi
+        ? "semi"
+        : round.length === 8
+          ? "quarter"
+          : "round_of_16";
     const bestOf = isFinal
       ? cfg.bestOfFinal
       : isSemi
         ? cfg.bestOfSemi
-        : cfg.bestOfQuarter;
+        : phase === "quarter"
+          ? cfg.bestOfQuarter
+          : (cfg.bestOfRoundOf16 ?? cfg.bestOfQuarter);
+    const setLegs = cfg.setLegs?.[phase] ?? 0;
     // Winning round `roundIndex` puts you in the next one.
     const winnerStage = roundIndex + 1;
     const next: (SimPlayer | null)[] = [];
@@ -292,7 +419,7 @@ function simulateOnce(
         next.push(through);
         continue;
       }
-      const { winner, loser } = playMatch(a, b, bestOf, rng);
+      const { winner, loser } = playMatch(a, b, bestOf, rng, setLegs);
       reached[winner.id] = Math.max(reached[winner.id] ?? 0, winnerStage);
       reached[loser.id] = Math.max(reached[loser.id] ?? 0, roundIndex);
       losers.push(loser.id);
@@ -313,7 +440,7 @@ function simulateOnce(
     const b = byId.get(semiLosers[1]!);
     if (a && b) {
       third = cfg.thirdPlaceMatch
-        ? playMatch(a, b, cfg.bestOfSemi, rng).winner.id
+        ? playMatch(a, b, cfg.bestOfSemi, rng, cfg.setLegs?.semi ?? 0).winner.id
         : // No third-place match means third place is never actually
           // decided. Splitting it evenly between the two beaten
           // semifinalists at least keeps the estimate unbiased; taking a
@@ -406,22 +533,34 @@ interface MatchResult {
   loserLegs: number;
 }
 
-// first to ceil(bestOf/2) legs; each leg won by A with winProbability(elo)
+// first to ceil(bestOf/2) legs (or sets of `setLegs` legs each); each leg
+// won by A with winProbability(elo)
 function playMatch(
   a: SimPlayer,
   b: SimPlayer,
   bestOf: number,
-  rng: () => number
+  rng: () => number,
+  setLegs = 0
 ): MatchResult {
   // Configs written before a length was configurable can arrive without
   // one; a NaN target would end the match at 0:0.
   const legs = Number.isFinite(bestOf) && bestOf >= 1 ? bestOf : 3;
   const need = Math.max(1, Math.ceil(legs / 2));
   const pA = winProbability(a.eloRating, b.eloRating);
+  const unit = (): boolean => {
+    if (!(setLegs > 0)) return rng() < pA;
+    let la = 0;
+    let lb = 0;
+    while (la < setLegs && lb < setLegs) {
+      if (rng() < pA) la++;
+      else lb++;
+    }
+    return la >= setLegs;
+  };
   let wa = 0;
   let wb = 0;
   while (wa < need && wb < need) {
-    if (rng() < pA) wa++;
+    if (unit()) wa++;
     else wb++;
   }
   return wa >= need

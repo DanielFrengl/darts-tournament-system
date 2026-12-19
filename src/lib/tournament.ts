@@ -24,7 +24,8 @@ export type TournamentWithConfig = Omit<Tournament, "configJson"> & {
 type Status = Tournament["status"];
 
 const ALLOWED_TRANSITIONS: Record<Status, Status[]> = {
-  draft: ["groups"],
+  // draft → playoff is the bracket format, which has no group stage.
+  draft: ["groups", "playoff"],
   groups: ["playoff"],
   playoff: ["finished"],
   finished: [],
@@ -108,7 +109,7 @@ export class TournamentService {
       throw new Error(`invalid transition: ${current.status} → ${to}`);
     }
     const updates: Partial<Tournament> = { status: to };
-    if (to === "groups" && !current.startedAt) {
+    if ((to === "groups" || to === "playoff") && !current.startedAt) {
       updates.startedAt = new Date();
     }
     if (to === "finished") {

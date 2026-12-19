@@ -18,6 +18,7 @@ import {
 } from "@/lib/match-lifecycle";
 import { resyncPlayerRatings } from "@/lib/competitor";
 import { isAdmin, isDebug } from "@/lib/roles";
+import { tournamentFormat } from "@/lib/tournament-config";
 
 type Result = { ok: true } | { ok: false; error: string };
 type BestOfResult =
@@ -95,11 +96,12 @@ export async function updateAdvancePerGroup(
 export async function updatePhaseBestOf(
   tournamentId: string,
   phase: BestOfPhase,
-  bestOf: number
+  bestOf: number,
+  setLegs?: number | null
 ): Promise<BestOfResult> {
   if (!(await requireAdmin())) return { ok: false, error: "Forbidden" };
   try {
-    const r = await setPhaseBestOf(tournamentId, phase, bestOf);
+    const r = await setPhaseBestOf(tournamentId, phase, bestOf, setLegs);
     revalidateMatchSurfaces(tournamentId);
     return { ok: true, ...r };
   } catch (err) {
@@ -195,6 +197,9 @@ export async function startGroups(tournamentId: string): Promise<StartResult> {
   const t = await tournamentService.get(tournamentId);
   if (!t) return { ok: false, error: "Tournament not found" };
   if (t.status !== "draft") return { ok: false, error: "Tournament is not in draft" };
+  if (tournamentFormat(t.configJson) === "bracket") {
+    return { ok: false, error: "Turnaj nemá skupiny — spusť pavouka" };
+  }
 
   const groupedPlayers = await db
     .select()
@@ -224,6 +229,41 @@ export async function startGroups(tournamentId: string): Promise<StartResult> {
     revalidatePath("/");
     const firstMatchId = groupMatches[0]?.id ?? null;
     return { ok: true, firstMatchId };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Failed" };
+  }
+}
+
+/**
+ * Bracket format: no groups, straight into the knockout. Creates every
+ * first-round match the slot layout allows (byes walk straight through),
+ * opens the tournament futures and resets capital, like starting groups.
+ */
+export async function startKnockout(tournamentId: string): Promise<StartResult> {
+  if (!(await requireAdmin())) return { ok: false, error: "Forbidden" };
+  const t = await tournamentService.get(tournamentId);
+  if (!t) return { ok: false, error: "Turnaj nenalezen" };
+  if (t.status !== "draft") return { ok: false, error: "Turnaj už běží" };
+  if (tournamentFormat(t.configJson) !== "bracket") {
+    return { ok: false, error: "Turnaj se hraje ve skupinách" };
+  }
+  const problem = await bracketService.knockoutStartError(tournamentId);
+  if (problem) return { ok: false, error: problem };
+
+  try {
+    const created = await bracketService.syncKnockout(tournamentId);
+    await tournamentService.transition(tournamentId, "playoff");
+    await onMatchesCreated(created);
+    await marketService.createTournamentWinner(tournamentId);
+    await marketService.createTournamentPlaces(tournamentId);
+    const adminId = await currentAdminId();
+    if (adminId) {
+      await resetCapitalForTournament(t.configJson.startingCapital, adminId);
+    }
+    revalidatePath(`/admin/tournaments/${tournamentId}`);
+    revalidatePath("/tournament");
+    revalidatePath("/");
+    return { ok: true, firstMatchId: created[0] ?? null };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Failed" };
   }

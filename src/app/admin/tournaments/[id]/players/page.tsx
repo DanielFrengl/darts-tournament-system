@@ -12,6 +12,13 @@ import { WizardNav } from "@/components/admin/WizardNav";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { displayName } from "@/lib/names";
 import { ensureGroupsForTournament } from "./actions";
+import { BracketSlotEditor } from "@/components/admin/BracketSlotEditor";
+import { tournamentFormat } from "@/lib/tournament-config";
+import {
+  KNOCKOUT_PHASE_LABEL,
+  isBracketSize,
+  knockoutPhases,
+} from "@/lib/knockout";
 
 export default async function PlayersPage({
   params,
@@ -24,6 +31,11 @@ export default async function PlayersPage({
 
   const groups = await playerService.listGroups(id);
   const editable = t.status === "draft";
+  const isBracket = tournamentFormat(t.configJson) === "bracket";
+  const bracketSize = isBracketSize(t.configJson.bracketSize)
+    ? t.configJson.bracketSize
+    : 8;
+  const rounds = knockoutPhases(bracketSize);
   const playerRows = await playerService.list(id);
 
   const alreadyLinked = playerRows
@@ -103,6 +115,7 @@ export default async function PlayersPage({
           </>
         }
       />
+      {!isBracket && (
       <Card>
         <CardHeader>
           <CardTitle>Skupiny</CardTitle>
@@ -129,6 +142,7 @@ export default async function PlayersPage({
           )}
         </CardContent>
       </Card>
+      )}
       <Card>
         <CardHeader>
           <CardTitle>Hráči ({playerRows.length})</CardTitle>
@@ -146,6 +160,7 @@ export default async function PlayersPage({
             groups={groups.map((g) => ({ id: g.id, name: g.name }))}
             availableUsers={availableUsers}
             editable={editable}
+            showGroups={!isBracket}
           />
           {editable && (
             <div className="mt-4 border-t pt-4">
@@ -165,6 +180,27 @@ export default async function PlayersPage({
           )}
         </CardContent>
       </Card>
+      {isBracket && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Pavouk ({bracketSize} míst)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <BracketSlotEditor
+              tournamentId={id}
+              size={bracketSize}
+              firstRoundLabel={KNOCKOUT_PHASE_LABEL[rounds[0]!]}
+              nextRoundLabel={rounds[1] ? KNOCKOUT_PHASE_LABEL[rounds[1]] : null}
+              players={playerRows.map((p) => ({
+                id: p.id,
+                name: p.name,
+                seed: p.seed,
+              }))}
+              editable={editable}
+            />
+          </CardContent>
+        </Card>
+      )}
       <WizardNav
         back={{ href: "/admin/tournaments", label: "Zpět" }}
         next={{ href: `/admin/tournaments/${id}`, label: "Pokračovat na přehled" }}

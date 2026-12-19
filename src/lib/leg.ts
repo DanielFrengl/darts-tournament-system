@@ -1,6 +1,22 @@
 import { and, eq, asc, max } from "drizzle-orm";
 import { legs, matches, type Leg, type Match } from "@/db/schema";
 import type { DB } from "@/db/client";
+import {
+  computeMatchScore,
+  currentSetNumber,
+  type LegSide,
+} from "@/lib/match-score";
+
+/** Leg winners of a match as A/B, in the order the legs were played. */
+function legSides(
+  rows: Pick<Leg, "legNumber" | "status" | "winnerId">[],
+  m: Pick<Match, "playerAId" | "playerBId">
+): LegSide[] {
+  return [...rows]
+    .sort((x, y) => x.legNumber - y.legNumber)
+    .filter((l) => l.status === "finished" && l.winnerId)
+    .map((l) => (l.winnerId === m.playerAId ? "A" : "B"));
+}
 
 export class LegService {
   constructor(private readonly db: DB) {}
@@ -42,6 +58,7 @@ export class LegService {
         .values({
           matchId,
           legNumber: nextNumber,
+          setNumber: currentSetNumber(m, m),
           status: "live",
           startedAt: new Date(),
         })
@@ -76,22 +93,24 @@ export class LegService {
         .set({ status: "finished", winnerId, finishedAt: new Date() })
         .where(eq(legs.id, legId))
         .returning();
-      const newScoreA = winnerId === m.playerAId ? m.scoreA + 1 : m.scoreA;
-      const newScoreB = winnerId === m.playerBId ? m.scoreB + 1 : m.scoreB;
-      const target = Math.ceil(m.bestOf / 2);
-      const matchFinished = newScoreA >= target || newScoreB >= target;
+      // Replay the whole match from its legs rather than bumping counters:
+      // in set mode a leg can also take a set and reset the leg score.
+      const allLegs = await tx.select().from(legs).where(eq(legs.matchId, m.id));
+      const score = computeMatchScore(legSides(allLegs, m), m);
       const updatedMatch = await tx
         .update(matches)
         .set({
-          scoreA: newScoreA,
-          scoreB: newScoreB,
-          status: matchFinished ? "finished" : "live",
-          winnerId: matchFinished
-            ? newScoreA >= target
+          scoreA: score.scoreA,
+          scoreB: score.scoreB,
+          legsA: score.legsA,
+          legsB: score.legsB,
+          status: score.finished ? "finished" : "live",
+          winnerId: score.finished
+            ? score.winner === "A"
               ? m.playerAId
               : m.playerBId
             : null,
-          finishedAt: matchFinished ? new Date() : null,
+          finishedAt: score.finished ? new Date() : null,
         })
         .where(eq(matches.id, m.id))
         .returning();
@@ -129,16 +148,26 @@ export class LegService {
       if (!last || last.status !== "finished" || !last.winnerId) {
         throw new Error("no finished leg to undo");
       }
-      const newScoreA = last.winnerId === m.playerAId ? m.scoreA - 1 : m.scoreA;
-      const newScoreB = last.winnerId === m.playerBId ? m.scoreB - 1 : m.scoreB;
       const [updatedLeg] = await tx
         .update(legs)
         .set({ status: "live", winnerId: null, finishedAt: null })
         .where(eq(legs.id, last.id))
         .returning();
+      const score = computeMatchScore(
+        legSides(
+          matchLegs.filter((l) => l.id !== last.id),
+          m
+        ),
+        m
+      );
       const [updatedMatch] = await tx
         .update(matches)
-        .set({ scoreA: Math.max(0, newScoreA), scoreB: Math.max(0, newScoreB) })
+        .set({
+          scoreA: score.scoreA,
+          scoreB: score.scoreB,
+          legsA: score.legsA,
+          legsB: score.legsB,
+        })
         .where(eq(matches.id, m.id))
         .returning();
       if (!updatedLeg || !updatedMatch) throw new Error("failed to undo leg");

@@ -1,8 +1,8 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { players, tournaments } from "@/db/schema";
-import { simulateTournament, type SimConfig } from "@/lib/tournament-sim";
-import { loadGroupDraw } from "@/lib/sim-draw";
+import { simulateTournament, simConfigFrom } from "@/lib/tournament-sim";
+import { loadSimFixtures } from "@/lib/sim-draw";
 import type { TournamentConfig } from "@/lib/tournament-config";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { OddsViz } from "@/components/admin/OddsViz";
@@ -21,16 +21,7 @@ export default async function OddsVizPage({
 
   const ps = await db.select().from(players).where(eq(players.tournamentId, id));
   const cfg = t.configJson as TournamentConfig;
-  const simCfg: SimConfig = {
-    groupCount: cfg.groupCount,
-    groupSize: cfg.groupSize,
-    advancePerGroup: cfg.advancePerGroup,
-    bestOfGroup: cfg.bestOfGroup,
-    bestOfQuarter: cfg.bestOfQuarter,
-    bestOfSemi: cfg.bestOfSemi,
-    bestOfFinal: cfg.bestOfFinal,
-    thirdPlaceMatch: cfg.thirdPlaceMatch,
-  };
+  const simCfg = simConfigFrom(cfg);
 
   if (ps.length < 2) {
     return (
@@ -45,11 +36,11 @@ export default async function OddsVizPage({
 
   // Simulate the tournament that is actually being played: once the groups
   // are drawn, keep them.
-  const draw = await loadGroupDraw(db, id);
+  const fixtures = await loadSimFixtures(db, id, cfg);
   const sim = simulateTournament(
     ps.map((p) => ({ id: p.id, name: p.name, eloRating: p.eloRating })),
     simCfg,
-    { runs: 10000, draw }
+    { runs: 10000, ...fixtures }
   );
   const names: Record<string, string> = {};
   for (const p of ps) names[p.id] = p.name;
