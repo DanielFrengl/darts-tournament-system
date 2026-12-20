@@ -94,3 +94,20 @@ describe("applyDarts", () => {
     });
   });
 });
+
+describe("straight out (zavírání čímkoli)", () => {
+  it("finishes on any dart and allows being left on 1", () => {
+    expect(applyTurn(60, 60, "single").kind).toBe("checkout");
+    expect(applyTurn(41, 40, "single")).toMatchObject({ kind: "ok", remaining: 1 });
+    expect(applyTurn(167, 167, "single").kind).toBe("checkout");
+    expect(applyTurn(40, 60, "single").kind).toBe("bust");
+    expect(applyDarts(40, [dartHit("S", 20), dartHit("S", 20)], "single").kind).toBe("checkout");
+    expect(applyDarts(1, [dartHit("S", 1)], "single").kind).toBe("checkout");
+  });
+  it("suggests the shortest straight finish", () => {
+    expect(suggestCheckout(60, 3, "single")).toEqual(["T20"]);
+    expect(suggestCheckout(180, 3, "single")).toEqual(["T20", "T20", "T20"]);
+    expect(suggestCheckout(1, 3, "single")).toEqual(["1"]);
+    expect(suggestCheckout(181, 3, "single")).toBeNull();
+  });
+});
