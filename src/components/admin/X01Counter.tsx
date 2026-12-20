@@ -21,8 +21,17 @@ import {
   legState,
   suggestCheckout,
   threeDartAverage,
+  type OutRule,
   type Turn,
 } from "@/lib/x01";
+import {
+  callTurn,
+  hasVoice,
+  playFanfare,
+  playHit,
+  say,
+  type CallerLang,
+} from "@/lib/darts-sound";
 import { legsWord, setsWord } from "@/lib/match-score";
 
 type Side = "A" | "B";
@@ -49,8 +58,28 @@ type Saved = {
   turns: Turn[];
   /** Darts of the turn in progress (board mode). */
   pending?: DartHit[];
+  /** Finishing rule, fixed for the leg once the first dart is in. */
+  out?: OutRule;
 };
 type Mode = "keys" | "board";
+type SoundPrefs = { on: boolean; lang: CallerLang };
+
+function loadPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const v = localStorage.getItem(key) as T | null;
+    return v && allowed.includes(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // not remembered, fine
+  }
+}
 
 function loadMode(): Mode {
   try {
@@ -113,8 +142,26 @@ export function X01Counter({
         start: defaultStart(),
         starter: defaultStarter,
         turns: [],
+        out: loadPref<OutRule>("x01:out", ["double", "single"], "double"),
       }
   );
+  const out: OutRule = saved.out ?? "double";
+  // Voices load asynchronously; re-check when the browser reports them.
+  const [csVoice, setCsVoice] = useState(true);
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const check = () => setCsVoice(hasVoice("cs"));
+    const t = setTimeout(check, 300);
+    window.speechSynthesis.addEventListener("voiceschanged", check);
+    return () => {
+      clearTimeout(t);
+      window.speechSynthesis.removeEventListener("voiceschanged", check);
+    };
+  }, []);
+  const [sound, setSound] = useState<SoundPrefs>(() => ({
+    on: loadPref("x01:sound", ["on", "off"], "on") === "on",
+    lang: loadPref<CallerLang>("x01:lang", ["cs", "en"], "cs"),
+  }));
   const [input, setInput] = useState("");
   const [mode, setModeState] = useState<Mode>(loadMode);
   const recording = useRef(false);
@@ -127,6 +174,7 @@ export function X01Counter({
       try {
         localStorage.setItem(`x01:${liveLeg.id}`, JSON.stringify(next));
         localStorage.setItem("x01:start", String(next.start));
+        if (next.out) localStorage.setItem("x01:out", next.out);
       } catch {
         // storage unavailable — the leg still works, it just won't survive a reload
       }
@@ -157,25 +205,49 @@ export function X01Counter({
     [liveLeg, tournamentId]
   );
 
+  // The caller: score, then what the player stepping up needs if it's a finish.
+  const announce = (turn: Turn, checkout: boolean, after: Saved) => {
+    if (!sound.on) return;
+    if (checkout) playFanfare("checkout");
+    else if (turn.bust) playFanfare("bust");
+    else if (turn.score === 180) playFanfare("180");
+    const st = legState(after.start, after.starter, after.turns);
+    const nextSide = st.toThrow;
+    const nextRem = nextSide === "A" ? st.remainingA : st.remainingB;
+    const next =
+      !checkout && suggestCheckout(nextRem, 3, after.out ?? "double")
+        ? { name: nameOf(nextSide), remaining: nextRem }
+        : null;
+    say(
+      callTurn(
+        { score: turn.score, bust: turn.bust, checkout, name: nameOf(turn.player), next },
+        sound.lang
+      ),
+      sound.lang
+    );
+  };
+
   const submit = useCallback(
     (raw: string) => {
       if (!liveLeg || state.winner || pendingAction) return;
       if (raw === "") return;
       const score = Number(raw);
-      const res = applyTurn(remainingOf(active), score);
+      const res = applyTurn(remainingOf(active), score, out);
       if (res.kind === "invalid") {
         toast.error(res.reason);
         setInput("");
         return;
       }
       const turn: Turn = { player: active, score: res.scored, bust: res.kind === "bust" };
-      persist({ ...saved, turns: [...saved.turns, turn] });
+      const after = { ...saved, out, turns: [...saved.turns, turn] };
+      persist(after);
       setInput("");
+      announce(turn, res.kind === "checkout", after);
       if (res.kind === "bust") toast(`${nameOf(active)}: přehozeno`);
       if (res.kind === "checkout") recordWinner(active);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [liveLeg, state, pendingAction, active, saved, persist, recordWinner]
+    [liveLeg, state, pendingAction, active, saved, persist, recordWinner, out, sound]
   );
 
   function undoTurn() {
@@ -203,9 +275,22 @@ export function X01Counter({
   function onHit(h: DartHit) {
     if (!liveLeg || state.winner || pending.length >= 3 || recording.current) return;
     const darts = [...pending, h];
-    const res = applyDarts(remainingOf(active), darts);
+    const res = applyDarts(remainingOf(active), darts, out);
+    if (sound.on) {
+      playHit(
+        h.value === 0
+          ? "miss"
+          : h.label === "Bull" || h.label === "25"
+            ? "bull"
+            : h.label.startsWith("T")
+              ? "treble"
+              : h.double
+                ? "double"
+                : "single"
+      );
+    }
     if (res.kind === "open") {
-      persist({ ...saved, pending: darts });
+      persist({ ...saved, out, pending: darts });
       return;
     }
     const turn: Turn = {
@@ -214,7 +299,9 @@ export function X01Counter({
       bust: res.kind === "bust",
       darts: darts.map((d) => d.label),
     };
-    persist({ ...saved, turns: [...saved.turns, turn], pending: [] });
+    const after = { ...saved, out, turns: [...saved.turns, turn], pending: [] };
+    persist(after);
+    announce(turn, res.kind === "checkout", after);
     if (res.kind === "bust") toast(`${nameOf(active)}: přehozeno`);
     if (res.kind === "checkout") recordWinner(active);
   }
@@ -297,7 +384,7 @@ export function X01Counter({
     mode === "board" && s === active ? remainingOf(s) - pendingSum : remainingOf(s);
   const dartsLeft = mode === "board" ? 3 - pending.length : 3;
   const finishFor = (s: Side) =>
-    suggestCheckout(shownRemaining(s), s === active ? dartsLeft : 3);
+    suggestCheckout(shownRemaining(s), s === active ? dartsLeft : 3, out);
   const onFinish = liveLeg && !state.winner && finishFor(active) !== null;
 
   return (
@@ -324,6 +411,7 @@ export function X01Counter({
           ))}
         </div>
         {liveLeg && saved.turns.length === 0 && (
+          <span className="flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 text-muted-foreground">
             Hraje se
             <select
@@ -336,7 +424,58 @@ export function X01Counter({
               ))}
             </select>
           </label>
+          <label className="flex items-center gap-2 text-muted-foreground">
+            Zavírání
+            <select
+              value={out}
+              onChange={(e) => persist({ ...saved, out: e.target.value as OutRule })}
+              className="rounded border bg-background px-2 py-1 text-sm"
+            >
+              <option value="double">doublem</option>
+              <option value="single">čímkoli</option>
+            </select>
+          </label>
+          </span>
         )}
+        {liveLeg && saved.turns.length > 0 && (
+          <span className="text-muted-foreground">
+            {saved.start} · {out === "double" ? "zavírání doublem" : "zavírání čímkoli"}
+          </span>
+        )}
+        <span className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={sound.on}
+            onClick={() => {
+              const on = !sound.on;
+              setSound({ ...sound, on });
+              savePref("x01:sound", on ? "on" : "off");
+              if (on) say(sound.lang === "cs" ? "Zvuk zapnutý" : "Game on", sound.lang);
+            }}
+            className={`rounded-md border px-3 py-1 text-sm ${sound.on ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+          >
+            {sound.on ? "Zvuk zap." : "Zvuk vyp."}
+          </button>
+          <select
+            aria-label="Hlas hlasatele"
+            value={sound.lang}
+            onChange={(e) => {
+              const lang = e.target.value as CallerLang;
+              setSound({ ...sound, lang });
+              savePref("x01:lang", lang);
+              if (sound.on) say(lang === "cs" ? "Sto osmdesát!" : "One hundred and eighty!", lang);
+            }}
+            className="rounded border bg-background px-2 py-1 text-sm"
+          >
+            <option value="cs">hlas: česky</option>
+            <option value="en">hlas: anglicky</option>
+          </select>
+          {sound.on && sound.lang === "cs" && !csVoice && (
+            <span className="text-xs text-amber-600 dark:text-amber-400">
+              český hlas v tomto zařízení chybí
+            </span>
+          )}
+        </span>
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -518,7 +657,7 @@ export function X01Counter({
               <Button
                 variant="outline"
                 className="h-12"
-                disabled={pendingAction || remainingOf(active) > 170}
+                disabled={pendingAction || !suggestCheckout(remainingOf(active), 3, out)}
                 onClick={() => submit(String(remainingOf(active)))}
               >
                 Zavřel ({remainingOf(active)})
@@ -547,7 +686,7 @@ export function X01Counter({
       ))}
       <p className="text-xs text-muted-foreground">
         {mode === "board"
-          ? "Ťukni do segmentu, kam šipka dopadla (vnější úzký kruh = double, vnitřní = treble). Po třech šipkách se nához sečte sám. Zavřít jde jen doublem nebo bullem; U vrátí šipku."
+          ? `Ťukni do segmentu, kam šipka dopadla (vnější úzký kruh = double, vnitřní = treble). Po třech šipkách se nához sečte sám. ${out === "double" ? "Zavřít jde jen doublem nebo bullem" : "Zavřít jde jakoukoli šipkou"}; U vrátí šipku.`
           : "Klávesnice: čísla + Enter zapíše nához, Backspace maže, U vrátí nához, Enter mezi legy spustí další leg. Zavření (přesně na nulu) samo zapíše vítěze legu."}
       </p>
     </div>
