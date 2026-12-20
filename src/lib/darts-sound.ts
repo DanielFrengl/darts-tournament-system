@@ -105,11 +105,6 @@ export function say(text: string, lang: CallerLang) {
   }
 }
 
-/** Whether this browser has a voice for the language (Czech often isn't installed). */
-export function hasVoice(lang: CallerLang): boolean {
-  return voiceFor(lang) !== null;
-}
-
 /**
  * What the caller says after a turn: the score (or "no score" / game shot),
  * then — like a real caller — what the player stepping up needs, when it is

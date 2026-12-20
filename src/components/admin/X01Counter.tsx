@@ -26,7 +26,6 @@ import {
 } from "@/lib/x01";
 import {
   callTurn,
-  hasVoice,
   playFanfare,
   playHit,
   say,
@@ -146,21 +145,10 @@ export function X01Counter({
       }
   );
   const out: OutRule = saved.out ?? "double";
-  // Voices load asynchronously; re-check when the browser reports them.
-  const [csVoice, setCsVoice] = useState(true);
-  useEffect(() => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    const check = () => setCsVoice(hasVoice("cs"));
-    const t = setTimeout(check, 300);
-    window.speechSynthesis.addEventListener("voiceschanged", check);
-    return () => {
-      clearTimeout(t);
-      window.speechSynthesis.removeEventListener("voiceschanged", check);
-    };
-  }, []);
   const [sound, setSound] = useState<SoundPrefs>(() => ({
     on: loadPref("x01:sound", ["on", "off"], "on") === "on",
-    lang: loadPref<CallerLang>("x01:lang", ["cs", "en"], "cs"),
+    // The caller always speaks English, like on TV.
+    lang: "en",
   }));
   const [input, setInput] = useState("");
   const [mode, setModeState] = useState<Mode>(loadMode);
@@ -450,31 +438,12 @@ export function X01Counter({
               const on = !sound.on;
               setSound({ ...sound, on });
               savePref("x01:sound", on ? "on" : "off");
-              if (on) say(sound.lang === "cs" ? "Zvuk zapnutý" : "Game on", sound.lang);
+              if (on) say("Game on!", sound.lang);
             }}
             className={`rounded-md border px-3 py-1 text-sm ${sound.on ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
           >
             {sound.on ? "Zvuk zap." : "Zvuk vyp."}
           </button>
-          <select
-            aria-label="Hlas hlasatele"
-            value={sound.lang}
-            onChange={(e) => {
-              const lang = e.target.value as CallerLang;
-              setSound({ ...sound, lang });
-              savePref("x01:lang", lang);
-              if (sound.on) say(lang === "cs" ? "Sto osmdesát!" : "One hundred and eighty!", lang);
-            }}
-            className="rounded border bg-background px-2 py-1 text-sm"
-          >
-            <option value="cs">hlas: česky</option>
-            <option value="en">hlas: anglicky</option>
-          </select>
-          {sound.on && sound.lang === "cs" && !csVoice && (
-            <span className="text-xs text-amber-600 dark:text-amber-400">
-              český hlas v tomto zařízení chybí
-            </span>
-          )}
         </span>
       </div>
 
