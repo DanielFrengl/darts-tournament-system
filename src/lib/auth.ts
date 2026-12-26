@@ -5,6 +5,7 @@ import { db } from "@/db/client";
 import { users } from "@/db/schema";
 import { verifyPassword } from "@/lib/password";
 import { LoginSchema } from "@/lib/validation";
+import { retryAuthRead } from "@/lib/retry-auth-read";
 import type { Role } from "@/lib/roles";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
@@ -23,7 +24,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const parsed = LoginSchema.safeParse(credentials);
         if (!parsed.success) return null;
         const { email, password } = parsed.data;
-        const [u] = await db.select().from(users).where(eq(users.email, email));
+        const [u] = await retryAuthRead(async () =>
+          db.select().from(users).where(eq(users.email, email))
+        );
         if (!u) return null;
         const ok = await verifyPassword(password, u.passwordHash);
         if (!ok) return null;
@@ -47,10 +50,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // On subsequent requests, re-read the role from the DB so role
       // promotions/demotions take effect without forcing a re-login.
       if (token.id) {
-        const [u] = await db
+        const [u] = await retryAuthRead(async () => db
           .select({ role: users.role })
           .from(users)
-          .where(eq(users.id, token.id as string));
+          .where(eq(users.id, token.id as string))
+        );
         if (u) token.role = u.role;
       }
       return token;
