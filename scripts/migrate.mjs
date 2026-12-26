@@ -2,6 +2,7 @@
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { retryDatabaseRead } from "../src/lib/retry-database-read.mjs";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -33,6 +34,15 @@ const sql = postgres(url, {
   // which breaks prepared statements. Disable them for the migrator.
   prepare: false,
 });
+
+// Wake Postgres with a read before attempting any schema operations.
+try {
+  await retryDatabaseRead(() => sql`select 1`);
+} catch (error) {
+  console.error("Database readiness failed:", error?.code ?? "unknown");
+  await sql.end({ timeout: 5 });
+  process.exit(1);
+}
 
 const MAX_ATTEMPTS = 5;
 let lastErr;

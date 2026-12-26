@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
+import { retryDatabaseRead } from "@/lib/retry-database-read.mjs";
 import { appSettings, type AppSettings } from "@/db/schema";
 
 const DEFAULTS: Omit<AppSettings, "updatedAt"> = {
@@ -17,7 +18,8 @@ const DEFAULTS: Omit<AppSettings, "updatedAt"> = {
  * the DB once even if multiple components read it.
  */
 export const getAppSettings = cache(async (): Promise<AppSettings> => {
-  const [row] = await db.select().from(appSettings).where(eq(appSettings.id, 1));
+  const read = () => db.select().from(appSettings).where(eq(appSettings.id, 1));
+  const [row] = await retryDatabaseRead(read);
   if (row) return row;
   const [created] = await db
     .insert(appSettings)
@@ -26,7 +28,7 @@ export const getAppSettings = cache(async (): Promise<AppSettings> => {
     .returning();
   if (created) return created;
   // Race: another request created it; re-read.
-  const [again] = await db.select().from(appSettings).where(eq(appSettings.id, 1));
+  const [again] = await retryDatabaseRead(read);
   if (again) return again;
   throw new Error("failed to load settings");
 });
